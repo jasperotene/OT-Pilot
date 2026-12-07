@@ -22,4 +22,10 @@ logs/*.log
 
 # IDE
 .vscode/
-.idea/
+.idea/ # Local data and generated files data/ generated_images/ publish_search.txt* python test_*.py *.log .env.* !.env.example
+ # Local data and generated files data/ generated_images/ publish_search.txt* python test_*.py *.log .env.* !.env.example
+data/
+generated_images/
+publish_search.txt*
+python
+test_*.py
