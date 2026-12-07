@@ -13,7 +13,34 @@ BLOCKED_STATES = {
     "simulated",
     "failed"
 }
+def is_ready(post, current_time):
 
+    # Only scheduled posts can be published.
+    if post.get("status") != "scheduled":
+        return False
+
+    # Approval is mandatory.
+    if post.get("approval_status") != "approved":
+        return False
+
+    # Prevent duplicate or invalid publishing attempts.
+    if post.get("publishing_status") in BLOCKED_STATES:
+        return False
+
+    # A scheduled date must exist.
+    scheduled_at = post.get("scheduled_at")
+
+    if not scheduled_at:
+        return False
+
+    try:
+        scheduled_time = datetime.fromisoformat(scheduled_at)
+
+    except (ValueError, TypeError):
+        return False
+
+    # Only publish when the scheduled time has arrived.
+    return scheduled_time <= current_time
 # Prevent simultaneous publishing attempts in this process.
 publishing_lock = threading.Lock()
 
@@ -30,7 +57,6 @@ def extract_instagram_caption(content):
 
     included_sections = {
         "caption",
-        "call to action",
         "hashtags",
         "suggested hashtags"
     }
@@ -71,7 +97,6 @@ def extract_instagram_caption(content):
 
     for section in [
         "caption",
-        "call to action",
         "hashtags",
         "suggested hashtags"
     ]:
@@ -81,11 +106,8 @@ def extract_instagram_caption(content):
             text = re.sub(r"(?m)^\s*[-*_]{3,}\s*$", "", text)
             text = text.strip()
 
-            if section in ("hashtags", "suggested hashtags"):
-                text = text.replace("**", "").replace("*", "")
-            else:
-                text = text.replace("**", "").replace("__", "")
-                text = text.replace("*", "")
+            text = text.replace("**", "").replace("__", "")
+            text = text.replace("*", "")
 
             caption_parts.append(text)
 
@@ -105,7 +127,6 @@ def extract_instagram_caption(content):
         raise ValueError("Production labels detected in caption.")
 
     return final_caption
-
 
 def publish_post(post):
 
