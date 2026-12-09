@@ -5,6 +5,7 @@ from datetime import datetime
 
 from core.content_manager import get_all_content, save_all_content
 from core.instagram_client import publish_image_post
+from core.facebook_client import publish_facebook_image
 
 
 BLOCKED_STATES = {
@@ -13,21 +14,31 @@ BLOCKED_STATES = {
     "simulated",
     "failed"
 }
+
+publishing_lock = threading.Lock()
+
+
+
 def is_ready(post, current_time):
 
-    # Only scheduled posts can be published.
     if post.get("status") != "scheduled":
         return False
 
-    # Approval is mandatory.
     if post.get("approval_status") != "approved":
         return False
 
-    # Prevent duplicate or invalid publishing attempts.
+    platform = re.sub(
+        r"[^a-z]",
+        "",
+        str(post.get("platform", "")).lower()
+    )
+
+    if platform not in ("instagram", "facebook"):
+        return False
+
     if post.get("publishing_status") in BLOCKED_STATES:
         return False
 
-    # A scheduled date must exist.
     scheduled_at = post.get("scheduled_at")
 
     if not scheduled_at:
@@ -39,12 +50,7 @@ def is_ready(post, current_time):
     except (ValueError, TypeError):
         return False
 
-    # Only publish when the scheduled time has arrived.
     return scheduled_time <= current_time
-# Prevent simultaneous publishing attempts in this process.
-publishing_lock = threading.Lock()
-
-
 
 
 def extract_instagram_caption(content):
@@ -100,12 +106,19 @@ def extract_instagram_caption(content):
         "hashtags",
         "suggested hashtags"
     ]:
-        text = "\n".join(sections.get(section, [])).strip()
+
+        text = "\n".join(
+            sections.get(section, [])
+        ).strip()
 
         if text:
-            text = re.sub(r"(?m)^\s*[-*_]{3,}\s*$", "", text)
-            text = text.strip()
+            text = re.sub(
+                r"(?m)^\s*[-*_]{3,}\s*$",
+                "",
+                text
+            )
 
+            text = text.strip()
             text = text.replace("**", "").replace("__", "")
             text = text.replace("*", "")
 
@@ -114,7 +127,9 @@ def extract_instagram_caption(content):
     final_caption = "\n\n".join(caption_parts).strip()
 
     if not final_caption:
-        raise ValueError("No recognizable Instagram caption found.")
+        raise ValueError(
+            "No recognizable Instagram caption found."
+        )
 
     forbidden_labels = [
         "[CALL TO ACTION]",
@@ -122,15 +137,96 @@ def extract_instagram_caption(content):
         "[GRAPHIC SUBHEADLINE]"
     ]
 
-    if any(label.lower() in final_caption.lower()
-           for label in forbidden_labels):
-        raise ValueError("Production labels detected in caption.")
+    if any(
+        label.lower() in final_caption.lower()
+        for label in forbidden_labels
+    ):
+        raise ValueError(
+            "Production labels detected in caption."
+        )
 
     return final_caption
 
+
+
+
+def extract_facebook_caption(content):
+    import re
+
+    if not content:
+        raise ValueError("Facebook caption is empty.")
+
+    # Extract the caption section.
+    caption_match = re.search(
+        r"\[\s*(?:Instagram\s+)?Caption\s*\](.*?)(?=\[\s*(?:Hashtags|Graphic Headline|Graphic Subheadline)\s*\]|\Z)",
+        content,
+        flags=re.IGNORECASE | re.DOTALL
+    )
+
+    # Extract only the first hashtags section.
+    hashtags_match = re.search(
+        r"\[\s*Hashtags\s*\](.*?)(?=\[\s*(?:Graphic Headline|Graphic Subheadline|Caption|Instagram Caption)\s*\]|\Z)",
+        content,
+        flags=re.IGNORECASE | re.DOTALL
+    )
+
+    if not caption_match:
+        raise ValueError("No recognizable Facebook caption found.")
+
+    caption = caption_match.group(1).strip()
+
+    hashtags = ""
+    if hashtags_match:
+        hashtags = hashtags_match.group(1).strip()
+
+    # Convert Markdown links into their visible text.
+    def remove_links(match):
+        return match.group(1)
+
+    caption = re.sub(
+        r"\[([^\]]+)\]\(https?://[^)]+\)",
+        remove_links,
+        caption
+    )
+
+    hashtags = re.sub(
+        r"\[([^\]]+)\]\(https?://[^)]+\)",
+        remove_links,
+        hashtags
+    )
+
+    # Remove Markdown formatting without removing hashtag symbols.
+    for marker in ("**", "__"):
+        caption = caption.replace(marker, "")
+        hashtags = hashtags.replace(marker, "")
+
+    # Remove unnecessary separator lines.
+    
+    # Remove Markdown formatting while preserving hashtag symbols.
+    caption = re.sub(r"\*{1,3}|_{1,2}", "", caption)
+    hashtags = re.sub(r"\*{1,3}|_{1,2}", "", hashtags)
+
+    # Remove standalone Markdown heading markers.
+    caption = re.sub(r"(?m)^\s*#{1,6}\s*$", "", caption)
+    hashtags = re.sub(r"(?m)^\s*#{1,6}\s*$", "", hashtags)
+
+    # Remove unnecessary separator lines.
+    caption = re.sub(r"(?m)^\s*-{3,}\s*$", "", caption)
+    hashtags = re.sub(r"(?m)^\s*-{3,}\s*$", "", hashtags)
+
+
+    result = caption.strip()
+
+    if hashtags.strip():
+        result += "\n\n" + hashtags.strip()
+
+    if not result:
+        raise ValueError("Facebook caption is empty after cleaning.")
+
+    return result
+
 def publish_post(post):
 
-    # Fetch the latest saved version before publishing.
     latest_posts = get_all_content()
 
     fresh_post = next(
@@ -153,44 +249,87 @@ def publish_post(post):
     if fresh_post.get("publishing_status") != "processing":
         raise ValueError("Post is not locked for publishing.")
 
-    if re.sub(r"[^a-z]", "", str(fresh_post.get("platform", "")).lower()) != "instagram":
-        raise ValueError("Only Instagram publishing is connected.")
+    platform = re.sub(
+        r"[^a-z]",
+        "",
+        str(fresh_post.get("platform", "")).lower()
+    )
+
+    if platform not in ("instagram", "facebook"):
+        raise ValueError(
+            f"Unsupported publishing platform: {platform}"
+        )
 
     if not fresh_post.get("image_url"):
         raise ValueError("Post has no uploaded image.")
 
-    caption = extract_instagram_caption(
-        fresh_post.get("content", "")
-    )
+    if platform == "instagram":
 
-    print("\n========== INSTAGRAM PUBLISHING ==========")
-    print(f"Post ID: {fresh_post['id']}")
-    print(f"Topic: {fresh_post.get('topic', 'Untitled')}")
-    print("\nSending clean caption and image to Instagram...")
-    print("\n========== CAPTION BEING SENT ==========")
-    print(repr(caption))
-    print("========================================")
-    result = publish_image_post(
-        fresh_post["image_url"],
-        caption
-    )
-
-    if not isinstance(result, dict) or not result.get("id"):
-        raise RuntimeError(
-            f"Instagram did not return a media ID: {result}"
+        caption = extract_instagram_caption(
+            fresh_post.get("content", "")
         )
 
-    print("\nInstagram publication successful!")
-    print(f"Media ID: {result['id']}")
-    print("=" * 40)
+        print("\n========== INSTAGRAM PUBLISHING ==========")
 
-    return result
+        print(f"Post ID: {fresh_post['id']}")
+        print(f"Topic: {fresh_post.get('topic', 'Untitled')}")
+
+        result = publish_image_post(
+            fresh_post["image_url"],
+            caption
+        )
+
+        if not isinstance(result, dict) or not result.get("id"):
+            raise RuntimeError(
+                f"Instagram did not return a media ID: {result}"
+            )
+
+        print("\nInstagram publication successful!")
+        print(f"Media ID: {result['id']}")
+
+        return {
+            "platform": "instagram",
+            "id": result["id"]
+        }
+
+    
+    elif platform == "facebook":
+
+        caption = extract_facebook_caption(
+            fresh_post.get("content", "")
+        )
+
+        print("\n========== FACEBOOK PUBLISHING ==========")
+        print(f"Post ID: {fresh_post['id']}")
+        print(f"Topic: {fresh_post.get('topic', 'Untitled')}")
+
+        result = publish_facebook_image(
+            fresh_post["image_url"],
+            caption
+        )
+
+        if not isinstance(result, dict) or not result.get("post_id"):
+            raise RuntimeError(
+                f"Facebook did not return a Page post ID: {result}"
+            )
+
+        print("\nFacebook publication successful!")
+        print(f"Page Post ID: {result['post_id']}")
+
+        return {
+            "platform": "facebook",
+            "id": result["post_id"],
+            "photo_id": result.get("id")
+        }
+
 
 
 def check_scheduled_posts():
 
     if not publishing_lock.acquire(blocking=False):
-        print("\nAnother publishing operation is already running.")
+        print(
+            "\nAnother publishing operation is already running."
+        )
         return
 
     try:
@@ -205,7 +344,9 @@ def check_scheduled_posts():
                 continue
 
             post["publishing_status"] = "processing"
-            post["publishing_started_at"] = datetime.now().isoformat()
+            post["publishing_started_at"] = (
+                datetime.now().isoformat()
+            )
 
             save_all_content(posts)
             posts_found += 1
@@ -214,12 +355,30 @@ def check_scheduled_posts():
 
                 result = publish_post(post)
 
+                platform = result["platform"]
+                publication_id = result["id"]
+
                 post["publishing_status"] = "published"
                 post["status"] = "published"
-                post["instagram_media_id"] = result["id"]
+
+                if platform == "instagram":
+                    post["instagram_media_id"] = publication_id
+
+                elif platform == "facebook":
+                    post["facebook_post_id"] = publication_id
+
+                    if result.get("photo_id"):
+                    	post["facebook_photo_id"] = result["photo_id"]
+
+                post["published_platform"] = platform
                 post["published_at"] = datetime.now().isoformat()
 
-                print(f"\nPost {post['id']} marked as published.")
+                post.pop("publishing_error", None)
+
+                print(
+                    f"\nPost {post['id']} successfully published "
+                    f"to {platform.title()}."
+                )
 
             except Exception as error:
 
@@ -230,13 +389,20 @@ def check_scheduled_posts():
                 print(f"Reason: {error}")
 
             post["last_attempt_at"] = datetime.now().isoformat()
+
             save_all_content(posts)
 
         if posts_found == 0:
-            print("\nNo approved Instagram posts are currently due.")
+
+            print(
+                "\nNo approved Facebook or Instagram posts "
+                "are currently due."
+            )
 
         else:
+
             print(f"\nProcessed {posts_found} post(s).")
 
     finally:
+
         publishing_lock.release()
