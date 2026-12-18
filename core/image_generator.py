@@ -101,10 +101,18 @@ LIGHT = "#E8EDF5"
 # FONT MANAGEMENT
 # ==========================================
 
+# ==========================================
+# FONT MANAGEMENT
+# ==========================================
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
 def find_font(bold=False):
 
     if bold:
         possible_fonts = [
+            os.path.join(BASE_DIR, "fonts", "Roboto-Bold.ttf"),   # bundled
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",  # Linux
             r"C:\Windows\Fonts\arialbd.ttf",
             r"C:\Windows\Fonts\segoeuib.ttf",
             r"C:\Windows\Fonts\calibrib.ttf",
@@ -112,6 +120,8 @@ def find_font(bold=False):
         ]
     else:
         possible_fonts = [
+            os.path.join(BASE_DIR, "fonts", "Roboto-Regular.ttf"),   # bundled
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",       # Linux
             r"C:\Windows\Fonts\arial.ttf",
             r"C:\Windows\Fonts\segoeui.ttf",
             r"C:\Windows\Fonts\calibri.ttf",
@@ -131,7 +141,11 @@ def get_font(size, bold=False):
     if path:
         return ImageFont.truetype(path, size)
 
-    return ImageFont.load_default()
+    # Last resort: Pillow 10.1+ can at least honour the size
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:
+        return ImageFont.load_default()
 
 
 # ==========================================
